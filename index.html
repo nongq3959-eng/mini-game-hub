@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Game Hub</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; min-height: 100vh; }
+    .hidden { display: none !important; }
+    .screen { max-width: 980px; margin: 0 auto; padding: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 20px; }
+    .auth-box { max-width: 420px; margin: 60px auto; text-align: center; }
+    .brand-siz { font-size: 42px; font-weight: 800; letter-spacing: 2px; margin: 0 0 12px; color: #38bdf8; }
+    input, select, button {
+      padding: 10px 12px; border-radius: 8px; border: 1px solid #475569;
+      background: #0f172a; color: #f8fafc; font-size: 14px;
+    }
+    button { cursor: pointer; background: #2563eb; border: none; font-weight: 600; }
+    button:hover { background: #1d4ed8; }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .err { color: #f87171; min-height: 20px; margin: 8px 0; font-size: 13px; }
+    .grid-games { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 16px; }
+    .board { display: grid; grid-template-columns: repeat(8, 1fr); width: min(90vw, 400px); aspect-ratio: 1; border: 2px solid #475569; margin: 12px 0; }
+    .cell { display: flex; align-items: center; justify-content: center; font-size: clamp(20px, 5vw, 30px); user-select: none; position: relative; }
+    .light { background: #e2e8f0; color: #0f172a; }
+    .dark { background: #475569; color: #f8fafc; }
+    .sel { outline: 3px solid #facc15; z-index: 2; }
+    .leg-tag { position: absolute; bottom: 1px; right: 2px; font-size: 10px; background: #ef4444; color: #fff; padding: 0 3px; border-radius: 3px; }
+    .chat-box { height: 150px; overflow-y: auto; background: #0f172a; border-radius: 8px; padding: 10px; margin: 10px 0; border: 1px solid #334155; }
+    #park3d { width: 100%; height: 380px; border-radius: 10px; overflow: hidden; border: 1px solid #334155; background: #020617; }
+    .muted { color: #94a3b8; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <!-- หน้าสร้าง ID / เล่นเลย (แสดงชื่อ Siz เฉพาะหน้านี้) -->
+  <div id="authScreen" class="screen">
+    <div class="card auth-box">
+      <h1 class="brand-siz">Siz</h1>
+      <p class="muted">สร้าง ID (ห้ามซ้ำ) หรือกดเล่นเลย</p>
+      <div class="row" style="justify-content:center; margin-top:12px;">
+        <input id="idInput" placeholder="ตั้งชื่อ ID..." maxlength="20" />
+        <button id="createIdBtn">สร้าง ID</button>
+      </div>
+      <div id="authErr" class="err"></div>
+      <hr style="border-color:#334155; margin:16px 0;" />
+      <button id="guestBtn" class="secondary" style="width:100%;">เล่นเลย (ใช้แชทไม่ได้ / ออกแล้วกลับหน้านี้)</button>
+    </div>
+  </div>
+
+  <!-- หน้าหลักหลังเข้าใช้งาน -->
+  <div id="hubScreen" class="screen hidden">
+    <div class="card">
+      <div class="between">
+        <div>
+          <strong id="userBadge"></strong>
+          <span id="modeBadge" class="muted"></span>
+        </div>
+        <button id="exitBtn" class="secondary">ออกจากระบบ</button>
+      </div>
+
+      <div class="row" style="margin-top:14px;">
+        <button data-tab="menuTab" class="secondary">หน้าเลือกเกม</button>
+        <button data-tab="chessTab" class="secondary">หมากรุก</button>
+        <button data-tab="checkersTab" class="secondary">หมากฮอส</button>
+        <button data-tab="parkTab" class="secondary">สวนสาธารณะ 3D</button>
+      </div>
+
+      <!-- เมนูเกม -->
+      <div id="menuTab" class="tab-panel">
+        <div class="grid-games">
+          <div class="card">
+            <h3>หมากรุก</h3>
+            <p class="muted">เล่นหมากรุกสากลบนกระดาน 8x8</p>
+            <button data-tab="chessTab">เข้าเล่นหมากรุก</button>
+          </div>
+          <div class="card">
+            <h3>หมากฮอส</h3>
+            <p class="muted">มีโหมดปกติ และโหมดหักขา</p>
+            <button data-tab="checkersTab">เข้าเล่นหมากฮอส</button>
+          </div>
+          <div class="card">
+            <h3>สวนสาธารณะ 3D</h3>
+            <p class="muted">เดินสำรวจตัวละคร 3D และคุยกันได้</p>
+            <button data-tab="parkTab">เข้าสวนสาธารณะ 3D</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- หมากรุก -->
+      <div id="chessTab" class="tab-panel hidden">
+        <h3>หมากรุก</h3>
+        <div class="between">
+          <span id="chessStatus">ตาของ: ขาว</span>
+          <button id="chessReset" class="secondary">เริ่มกระดานใหม่</button>
+        </div>
+        <div id="chessBoard" class="board"></div>
+      </div>
+
+      <!-- หมากฮอส -->
+      <div id="checkersTab" class="tab-panel hidden">
+        <h3>หมากฮอส</h3>
+        <div class="row">
+          <label>โหมด:</label>
+          <select id="chkMode">
+            <option value="normal">ปกติ</option>
+            <option value="legbreak">หักขา</option>
+          </select>
+          <button id="chkReset" class="secondary">เริ่มเกมใหม่</button>
+        </div>
+        <div id="chkStatus" style="margin-top:8px;"></div>
+        <div id="chkPickBar" class="row hidden" style="margin-top:8px;"></div>
+        <div id="chkBoard" class="board"></div>
+        <p class="muted">กติกาหักขา: ไม่กินของอีกฝ่ายจะโดนหักขา (ห้ามเดินอีก) / มี 2 ตัวที่ไม่กินเลือกได้ว่าจะหักขาตัวไหน / หากอีกฝ่ายกินอีกตัวแต่อีกตัวยังไม่ได้กิน จะถือว่าไม่โดนหักขา</p>
+      </div>
+
+      <!-- สวนสาธารณะ 3D -->
+      <div id="parkTab" class="tab-panel hidden">
+        <h3>สวนสาธารณะ 3D</h3>
+        <p class="muted">เดินด้วยปุ่ม WASD หรือลูกศร และพิมพ์คุยกันด้านล่าง</p>
+        <div id="park3d"></div>
+        <div id="chatBox" class="chat-box"></div>
+        <div class="row">
+          <input id="chatInput" placeholder="พิมพ์ข้อความ..." style="flex:1;" />
+          <button id="chatSendBtn">ส่ง</button>
+        </div>
+        <div id="chatLockedNote" class="err"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
