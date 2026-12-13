@@ -1,11 +1,14 @@
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 
-const KEY_IDS = 'siz_registered_ids_v1';
-const KEY_SESSION = 'siz_session_v1';
-const KEY_CHAT = 'siz_park_chat_v1';
+const KEY_IDS = 'siz_registered_ids_v2';
+const KEY_SESSION = 'siz_session_v2';
+const KEY_CHAT = 'siz_park_chat_v2';
+const netChannel = new BroadcastChannel('siz_online_park_channel');
+const clientId = `peer_${Math.random().toString(36).slice(2, 9)}`;
 
 const $ = (id) => document.getElementById(id);
-let session = null; // { name, isGuest }
+let session = null;
+const remotePlayers = new Map(); // peerId -> { rig, name, lastSeen, walkPhase }
 
 function loadIds() {
   return JSON.parse(localStorage.getItem(KEY_IDS) || '[]');
@@ -14,7 +17,12 @@ function saveIds(list) {
   localStorage.setItem(KEY_IDS, JSON.stringify(list));
 }
 
+function broadcastNet(payload) {
+  netChannel.postMessage({ from: clientId, ...payload });
+}
+
 function showAuth(msg = '') {
+  if (session) broadcastNet({ type: 'leave' });
   session = null;
   localStorage.removeItem(KEY_SESSION);
   $('authScreen').classList.remove('hidden');
@@ -32,6 +40,7 @@ function enterHub(name, isGuest) {
   $('modeBadge').textContent = isGuest ? ' (โหมดเล่นเลย - แชทถูกปิด)' : ' (บัญชีถาวร)';
   syncChatAccess();
   switchTab('menuTab');
+  broadcastNet({ type: 'join', name, isGuest, x: 0, z: 0, rotY: 0, moving: false });
 }
 
 function syncChatAccess() {
@@ -46,15 +55,19 @@ function syncChatAccess() {
 function switchTab(tabId) {
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
   $(tabId).classList.remove('hidden');
-  if (tabId === 'parkTab') initPark3D();
+  if (tabId === 'parkTab') {
+    initPark3D();
+    updateOnlineCount();
+  }
 }
 
 $('createIdBtn').onclick = () => {
   const name = $('idInput').value.trim();
   if (!name) return ($('authErr').textContent = 'กรุณาตั้งชื่อ ID ก่อน');
   const ids = loadIds();
-  const exists = ids.some((x) => x.toLowerCase() === name.toLowerCase());
-  if (exists) return ($('authErr').textContent = 'ชื่อ ID นี้ถูกใช้ไปแล้ว ห้ามใช้ชื่อซ้ำ');
+  if (ids.some((x) => x.toLowerCase() === name.toLowerCase())) {
+    return ($('authErr').textContent = 'ชื่อ ID นี้ถูกใช้ไปแล้ว ห้ามใช้ชื่อซ้ำ');
+  }
   ids.push(name);
   saveIds(ids);
   enterHub(name, false);
@@ -69,7 +82,8 @@ $('exitBtn').onclick = () => {
   if (!session || session.isGuest) {
     showAuth('ออกจากโหมดเล่นเลยแล้ว กลับสู่หน้าสร้าง ID');
   } else {
-    showAuth(`ออกจากระบบแล้ว (${session.name} ยังคงอยู่ในระบบ)`);
+    const oldName = session.name;
+    showAuth(`ออกจากระบบแล้ว (${oldName} ยังคงอยู่ในระบบ)`);
   }
 };
 
@@ -164,7 +178,6 @@ function renderChess() {
 $('chessReset').onclick = initChess;
 
 // ================= หมากฮอส (+ โหมดหักขา) =================
-// piece: { side: 'r'|'b', king: bool, broken: bool }
 let chkBoard = [], chkTurn = 'r', chkSel = null, chkPendingPick = null;
 
 function initCheckers() {
@@ -227,14 +240,9 @@ function allCapturesForSide(side) {
 function applyLegBreakRule(moverSide, didCapture) {
   if ($('chkMode').value !== 'legbreak') return null;
   const oppSide = moverSide === 'r' ? 'b' : 'r';
-
-  // เงื่อนไข: หากอีกฝ่ายกินอีกตัวแต่อีกตัวยังไม่ได้กิน จะถือว่าไม่โดนหักขา
-  const oppHadCapture = allCapturesForSide(oppSide).length > 0;
-  if (oppHadCapture && !didCapture) {
+  if (allCapturesForSide(oppSide).length > 0 && !didCapture) {
     return 'อีกฝ่ายมีจังหวะกินแต่อีกฝั่งยังไม่กิน จึงไม่โดนหักขา';
   }
-
-  // หากฝั่งที่เพิ่งเดินไม่ได้กินของอีกฝ่าย ตัวที่ยังเดินได้และไม่โดนหักขาจะโดนหักขา
   if (!didCapture) {
     const candidates = [];
     for (let r = 0; r < 8; r++) {
@@ -337,7 +345,7 @@ function renderCheckers(note = '') {
 $('chkReset').onclick = initCheckers;
 $('chkMode').onchange = initCheckers;
 
-// ================= สวนสาธารณะ 3D + แชท =================
+// ================= สวนสาธารณะ 3D ออนไลน์ + ตัวละครสไตล์บล็อกคล้าย Roblox =================
 function renderChat() {
   const list = JSON.parse(localStorage.getItem(KEY_CHAT) || '[]');
   const box = $('chatBox');
@@ -345,40 +353,108 @@ function renderChat() {
   box.scrollTop = box.scrollHeight;
 }
 
+function appendChatMessage(user, text) {
+  const list = JSON.parse(localStorage.getItem(KEY_CHAT) || '[]');
+  list.push({ user, text });
+  localStorage.setItem(KEY_CHAT, JSON.stringify(list.slice(-50)));
+  renderChat();
+}
+
 $('chatSendBtn').onclick = () => {
   if (!session || session.isGuest) return;
   const text = $('chatInput').value.trim();
   if (!text) return;
-  const list = JSON.parse(localStorage.getItem(KEY_CHAT) || '[]');
-  list.push({ user: session.name, text });
-  localStorage.setItem(KEY_CHAT, JSON.stringify(list.slice(-50)));
+  appendChatMessage(session.name, text);
+  broadcastNet({ type: 'chat', user: session.name, text });
   $('chatInput').value = '';
-  renderChat();
 };
 $('chatInput').onkeydown = (e) => {
   if (e.key === 'Enter') $('chatSendBtn').click();
 };
 
-let parkStarted = false, playerGroup = null;
+let parkStarted = false, parkScene = null, localRig = null, walkPhase = 0;
 const keys = {};
 window.addEventListener('keydown', (e) => (keys[e.key.toLowerCase()] = true));
 window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
 
-function create3DCharacter(shirtHex) {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 0.9, 0.35),
-    new THREE.MeshStandardMaterial({ color: shirtHex })
-  );
-  body.position.y = 0.95;
-  const head = new THREE.Mesh(
-    new THREE.SphereGeometry(0.32, 16, 16),
-    new THREE.MeshStandardMaterial({ color: 0xfde68a })
-  );
-  head.position.y = 1.75;
-  g.add(body, head);
-  return g;
+// ตัวละครบล็อกสัดส่วนคล้าย Roblox (หัวเหลี่ยม, ลำตัว, แขนซ้าย-ขวา, ขาซ้าย-ขวา)
+function createRobloxStyleRig(shirtHex, skinHex = 0xfbbf24, pantsHex = 0x1d4ed8) {
+  const root = new THREE.Group();
+  const matSkin = new THREE.MeshStandardMaterial({ color: skinHex });
+  const matShirt = new THREE.MeshStandardMaterial({ color: shirtHex });
+  const matPants = new THREE.MeshStandardMaterial({ color: pantsHex });
+
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.75, 0.32), matPants);
+  leftLeg.position.set(-0.18, 0.375, 0);
+
+  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.75, 0.32), matPants);
+  rightLeg.position.set(0.18, 0.375, 0);
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.8, 0.38), matShirt);
+  torso.position.set(0, 1.15, 0);
+
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.75, 0.3), matSkin);
+  leftArm.position.set(-0.52, 1.17, 0);
+
+  const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.75, 0.3), matSkin);
+  rightArm.position.set(0.52, 1.17, 0);
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.56), matSkin);
+  head.position.set(0, 1.85, 0);
+
+  root.add(leftLeg, rightLeg, torso, leftArm, rightArm, head);
+  return { root, leftLeg, rightLeg, leftArm, rightArm };
 }
+
+function animateRigWalk(rig, phase, moving) {
+  const swing = moving ? Math.sin(phase) * 0.65 : 0;
+  rig.leftLeg.rotation.x = swing;
+  rig.rightLeg.rotation.x = -swing;
+  rig.leftArm.rotation.x = -swing * 0.85;
+  rig.rightArm.rotation.x = swing * 0.85;
+}
+
+function updateOnlineCount() {
+  const activeCount = (session ? 1 : 0) + remotePlayers.size;
+  if ($('onlineCount')) $('onlineCount').textContent = `ผู้เล่นออนไลน์: ${activeCount}`;
+}
+
+function ensureRemotePlayer(peerId, name) {
+  if (!parkScene) return null;
+  let item = remotePlayers.get(peerId);
+  if (!item) {
+    const rig = createRobloxStyleRig(0xf43f5e, 0xfde68a, 0x334155);
+    parkScene.add(rig.root);
+    item = { rig, name: name || 'ผู้เล่น', lastSeen: Date.now(), phase: 0 };
+    remotePlayers.set(peerId, item);
+    updateOnlineCount();
+  }
+  item.lastSeen = Date.now();
+  if (name) item.name = name;
+  return item;
+}
+
+netChannel.onmessage = (e) => {
+  const msg = e.data;
+  if (!msg || msg.from === clientId || !session) return;
+
+  if (msg.type === 'join' || msg.type === 'move') {
+    const p = ensureRemotePlayer(msg.from, msg.name);
+    if (p) {
+      p.rig.root.position.set(msg.x ?? 0, 0, msg.z ?? 0);
+      p.rig.root.rotation.y = msg.rotY ?? 0;
+      if (msg.moving) p.phase += 0.25;
+      animateRigWalk(p.rig, p.phase, Boolean(msg.moving));
+    }
+  } else if (msg.type === 'leave') {
+    const p = remotePlayers.get(msg.from);
+    if (p && parkScene) parkScene.remove(p.rig.root);
+    remotePlayers.delete(msg.from);
+    updateOnlineCount();
+  } else if (msg.type === 'chat') {
+    appendChatMessage(msg.user, msg.text);
+  }
+};
 
 function initPark3D() {
   renderChat();
@@ -387,25 +463,26 @@ function initPark3D() {
 
   const container = $('park3d');
   const scene = new THREE.Scene();
+  parkScene = scene;
   scene.background = new THREE.Color(0x87ceeb);
+
   const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 100);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setSize(container.clientWidth, container.clientHeight);
   container.appendChild(renderer.domElement);
 
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x475569, 1.1));
-  const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x475569, 1.15));
+  const dir = new THREE.DirectionalLight(0xffffff, 0.85);
   dir.position.set(10, 15, 10);
   scene.add(dir);
 
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 40),
+    new THREE.PlaneGeometry(44, 44),
     new THREE.MeshStandardMaterial({ color: 0x22c55e })
   );
   ground.rotation.x = -Math.PI / 2;
   scene.add(ground);
 
-  // ต้นไม้ในสวนสาธารณะ
   [[-6, -5], [6, -4], [-5, 6], [7, 5]].forEach(([x, z]) => {
     const trunk = new THREE.Mesh(
       new THREE.CylinderGeometry(0.25, 0.35, 1.8, 8),
@@ -420,33 +497,67 @@ function initPark3D() {
     scene.add(trunk, crown);
   });
 
-  playerGroup = create3DCharacter(0x3b82f6);
-  scene.add(playerGroup);
+  localRig = createRobloxStyleRig(0x3b82f6);
+  scene.add(localRig.root);
 
-  const npc = create3DCharacter(0xf43f5e);
-  npc.position.set(3, 0, -2);
-  scene.add(npc);
-
-  function animate() {
+  let lastSync = 0;
+  function animate(now = 0) {
     requestAnimationFrame(animate);
     const spd = 0.12;
-    if (playerGroup) {
-      if (keys['w'] || keys['arrowup']) playerGroup.position.z -= spd;
-      if (keys['s'] || keys['arrowdown']) playerGroup.position.z += spd;
-      if (keys['a'] || keys['arrowleft']) playerGroup.position.x -= spd;
-      if (keys['d'] || keys['arrowright']) playerGroup.position.x += spd;
-      camera.position.set(playerGroup.position.x, 5, playerGroup.position.z + 8);
-      camera.lookAt(playerGroup.position.x, 1.2, playerGroup.position.z);
+    let dx = 0, dz = 0;
+    if (keys['w'] || keys['arrowup']) dz -= 1;
+    if (keys['s'] || keys['arrowdown']) dz += 1;
+    if (keys['a'] || keys['arrowleft']) dx -= 1;
+    if (keys['d'] || keys['arrowright']) dx += 1;
+
+    const moving = dx !== 0 || dz !== 0;
+    if (localRig) {
+      if (moving) {
+        const len = Math.hypot(dx, dz);
+        localRig.root.position.x += (dx / len) * spd;
+        localRig.root.position.z += (dz / len) * spd;
+        localRig.root.rotation.y = Math.atan2(dx, dz);
+        walkPhase += 0.25;
+      }
+      animateRigWalk(localRig, walkPhase, moving);
+
+      camera.position.set(localRig.root.position.x, 5.2, localRig.root.position.z + 8);
+      camera.lookAt(localRig.root.position.x, 1.3, localRig.root.position.z);
+
+      if (session && now - lastSync > 60) {
+        lastSync = now;
+        broadcastNet({
+          type: 'move',
+          name: session.name,
+          x: localRig.root.position.x,
+          z: localRig.root.position.z,
+          rotY: localRig.root.rotation.y,
+          moving
+        });
+      }
     }
+
+    // ลบผู้เล่นที่หายไปเกิน 6 วินาที
+    for (const [id, p] of remotePlayers.entries()) {
+      if (Date.now() - p.lastSeen > 6000) {
+        scene.remove(p.rig.root);
+        remotePlayers.delete(id);
+        updateOnlineCount();
+      }
+    }
+
     renderer.render(scene, camera);
   }
   animate();
 }
 
-// เริ่มต้นระบบ
+window.addEventListener('beforeunload', () => {
+  if (session) broadcastNet({ type: 'leave' });
+});
+
 initChess();
 initCheckers();
 const saved = JSON.parse(localStorage.getItem(KEY_SESSION) || 'null');
 if (saved && saved.name) enterHub(saved.name, false);
 else showAuth();
-            
+        
