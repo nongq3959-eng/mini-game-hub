@@ -37,7 +37,7 @@
   </style>
 </head>
 <body>
-  <!-- หน้าสร้าง ID / เล่นเลย (แสดงชื่อ Siz เฉพาะหน้านี้) -->
+  <!-- แสดงชื่อ Siz เฉพาะหน้าสร้าง ID / เล่นเลย -->
   <div id="authScreen" class="screen">
     <div class="card auth-box">
       <h1 class="brand-siz">Siz</h1>
@@ -70,7 +70,6 @@
         <button data-tab="parkTab" class="secondary">สวนสาธารณะ 3D</button>
       </div>
 
-      <!-- เมนูเกม -->
       <div id="menuTab" class="tab-panel">
         <div class="grid-games">
           <div class="card">
@@ -85,13 +84,12 @@
           </div>
           <div class="card">
             <h3>สวนสาธารณะ 3D</h3>
-            <p class="muted">เดินสำรวจตัวละคร 3D และคุยกันได้</p>
+            <p class="muted">ตัวละครบล็อก 3D เดินคุยกันแบบออนไลน์</p>
             <button data-tab="parkTab">เข้าสวนสาธารณะ 3D</button>
           </div>
         </div>
       </div>
 
-      <!-- หมากรุก -->
       <div id="chessTab" class="tab-panel hidden">
         <h3>หมากรุก</h3>
         <div class="between">
@@ -101,7 +99,6 @@
         <div id="chessBoard" class="board"></div>
       </div>
 
-      <!-- หมากฮอส -->
       <div id="checkersTab" class="tab-panel hidden">
         <h3>หมากฮอส</h3>
         <div class="row">
@@ -118,10 +115,12 @@
         <p class="muted">กติกาหักขา: ไม่กินของอีกฝ่ายจะโดนหักขา (ห้ามเดินอีก) / มี 2 ตัวที่ไม่กินเลือกได้ว่าจะหักขาตัวไหน / หากอีกฝ่ายกินอีกตัวแต่อีกตัวยังไม่ได้กิน จะถือว่าไม่โดนหักขา</p>
       </div>
 
-      <!-- สวนสาธารณะ 3D -->
       <div id="parkTab" class="tab-panel hidden">
-        <h3>สวนสาธารณะ 3D</h3>
-        <p class="muted">เดินด้วยปุ่ม WASD หรือลูกศร และพิมพ์คุยกันด้านล่าง</p>
+        <div class="between">
+          <h3>สวนสาธารณะ 3D</h3>
+          <span id="onlineCount" class="muted">ผู้เล่นออนไลน์: 1</span>
+        </div>
+        <p class="muted">เดินด้วย WASD หรือลูกศร (ลองเปิดอีกแท็บเพื่อดูผู้เล่นอื่นเดินและคุยกัน)</p>
         <div id="park3d"></div>
         <div id="chatBox" class="chat-box"></div>
         <div class="row">
