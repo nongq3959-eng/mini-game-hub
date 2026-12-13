@@ -1,14 +1,15 @@
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 
-const KEY_IDS = 'siz_registered_ids_v2';
-const KEY_SESSION = 'siz_session_v2';
-const KEY_CHAT = 'siz_park_chat_v2';
-const netChannel = new BroadcastChannel('siz_online_park_channel');
+const KEY_IDS = 'siz_registered_ids_v3';
+const KEY_SESSION = 'siz_session_v3';
+const channel = new BroadcastChannel('siz_park_servers_v3');
 const clientId = `peer_${Math.random().toString(36).slice(2, 9)}`;
 
 const $ = (id) => document.getElementById(id);
-let session = null;
-const remotePlayers = new Map(); // peerId -> { rig, name, lastSeen, walkPhase }
+let session = null; // { name, isGuest }
+let currentServer = 'Server-1';
+let wsSocket = null;
+const remotePlayers = new Map(); // peerId -> { rig, name, server, lastSeen, phase }
 
 function loadIds() {
   return JSON.parse(localStorage.getItem(KEY_IDS) || '[]');
@@ -17,12 +18,17 @@ function saveIds(list) {
   localStorage.setItem(KEY_IDS, JSON.stringify(list));
 }
 
-function broadcastNet(payload) {
-  netChannel.postMessage({ from: clientId, ...payload });
+function sendPacket(payload) {
+  const pkt = { from: clientId, server: currentServer, ...payload };
+  channel.postMessage(pkt);
+  if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+    wsSocket.send(JSON.stringify(pkt));
+  }
 }
 
 function showAuth(msg = '') {
-  if (session) broadcastNet({ type: 'leave' });
+  if (session) sendPacket({ type: 'leave' });
+  clearRemotePlayers();
   session = null;
   localStorage.removeItem(KEY_SESSION);
   $('authScreen').classList.remove('hidden');
@@ -36,11 +42,11 @@ function enterHub(name, isGuest) {
   if (!isGuest) localStorage.setItem(KEY_SESSION, JSON.stringify(session));
   $('authScreen').classList.add('hidden');
   $('hubScreen').classList.remove('hidden');
-  $('userBadge').textContent = isGuest ? `ผู้เล่นชั่วคราว: ${name}` : `ID: ${name}`;
-  $('modeBadge').textContent = isGuest ? ' (โหมดเล่นเลย - แชทถูกปิด)' : ' (บัญชีถาวร)';
+  $('userBadge').textContent = isGuest ? `เล่นเลย: ${name}` : `ID: ${name}`;
+  $('modeBadge').textContent = isGuest ? ' (แชทไม่ได้ / ออกแล้วกลับหน้าสร้าง ID)' : ' (ID ยังอยู่ในระบบเมื่อออก)';
   syncChatAccess();
   switchTab('menuTab');
-  broadcastNet({ type: 'join', name, isGuest, x: 0, z: 0, rotY: 0, moving: false });
+  sendPacket({ type: 'join', name, x: 0, z: 0, rotY: 0, moving: false });
 }
 
 function syncChatAccess() {
@@ -48,7 +54,7 @@ function syncChatAccess() {
   $('chatInput').disabled = locked;
   $('chatSendBtn').disabled = locked;
   $('chatLockedNote').textContent = locked
-    ? 'โหมด "เล่นเลย" ไม่สามารถใช้แชทได้ กรุณาสร้าง ID เพื่อใช้งานแชท'
+    ? 'โหมด "เล่นเลย" ไม่สามารถใช้แชทได้'
     : '';
 }
 
@@ -66,7 +72,7 @@ $('createIdBtn').onclick = () => {
   if (!name) return ($('authErr').textContent = 'กรุณาตั้งชื่อ ID ก่อน');
   const ids = loadIds();
   if (ids.some((x) => x.toLowerCase() === name.toLowerCase())) {
-    return ($('authErr').textContent = 'ชื่อ ID นี้ถูกใช้ไปแล้ว ห้ามใช้ชื่อซ้ำ');
+    return ($('authErr').textContent = 'ชื่อ ID นี้มีคนใช้แล้ว ห้ามซ้ำ');
   }
   ids.push(name);
   saveIds(ids);
@@ -80,10 +86,10 @@ $('guestBtn').onclick = () => {
 
 $('exitBtn').onclick = () => {
   if (!session || session.isGuest) {
-    showAuth('ออกจากโหมดเล่นเลยแล้ว กลับสู่หน้าสร้าง ID');
+    showAuth('ออกจากโหมดเล่นเลยแล้ว');
   } else {
-    const oldName = session.name;
-    showAuth(`ออกจากระบบแล้ว (${oldName} ยังคงอยู่ในระบบ)`);
+    const savedName = session.name;
+    showAuth(`ออกจากระบบแล้ว (ID "${savedName}" ยังอยู่ในระบบ)`);
   }
 };
 
@@ -345,31 +351,90 @@ function renderCheckers(note = '') {
 $('chkReset').onclick = initCheckers;
 $('chkMode').onchange = initCheckers;
 
-// ================= สวนสาธารณะ 3D ออนไลน์ + ตัวละครสไตล์บล็อกคล้าย Roblox =================
+// ================= สวนสาธารณะ 3D แบบ Server + ตัวละครบล็อกคล้าย Roblox =================
+const chatByServer = {};
+
 function renderChat() {
-  const list = JSON.parse(localStorage.getItem(KEY_CHAT) || '[]');
+  const list = chatByServer[currentServer] || [];
   const box = $('chatBox');
-  box.innerHTML = list.map((m) => `<div><strong>${m.user}:</strong> ${m.text}</div>`).join('');
+  box.innerHTML = list.map((m) => `<div><strong>[${m.server}] ${m.user}:</strong> ${m.text}</div>`).join('');
   box.scrollTop = box.scrollHeight;
 }
 
-function appendChatMessage(user, text) {
-  const list = JSON.parse(localStorage.getItem(KEY_CHAT) || '[]');
-  list.push({ user, text });
-  localStorage.setItem(KEY_CHAT, JSON.stringify(list.slice(-50)));
-  renderChat();
+function appendChatMessage(serverName, user, text) {
+  if (!chatByServer[serverName]) chatByServer[serverName] = [];
+  chatByServer[serverName].push({ server: serverName, user, text });
+  chatByServer[serverName] = chatByServer[serverName].slice(-50);
+  if (serverName === currentServer) renderChat();
 }
 
 $('chatSendBtn').onclick = () => {
   if (!session || session.isGuest) return;
   const text = $('chatInput').value.trim();
   if (!text) return;
-  appendChatMessage(session.name, text);
-  broadcastNet({ type: 'chat', user: session.name, text });
+  appendChatMessage(currentServer, session.name, text);
+  sendPacket({ type: 'chat', user: session.name, text });
   $('chatInput').value = '';
 };
 $('chatInput').onkeydown = (e) => {
   if (e.key === 'Enter') $('chatSendBtn').click();
+};
+
+function clearRemotePlayers() {
+  for (const [, p] of remotePlayers.entries()) {
+    if (parkScene) parkScene.remove(p.rig.root);
+  }
+  remotePlayers.clear();
+  updateOnlineCount();
+}
+
+function switchParkServer(newServer) {
+  const clean = (newServer || '').trim();
+  if (!clean) return;
+  sendPacket({ type: 'leave' });
+  currentServer = clean;
+  clearRemotePlayers();
+  renderChat();
+  if (localRig) localRig.root.position.set(0, 0, 0);
+  sendPacket({ type: 'join', name: session?.name || 'Player', x: 0, z: 0, rotY: 0, moving: false });
+  updateOnlineCount();
+}
+
+$('joinServerBtn').onclick = () => {
+  const custom = $('customServerInput').value.trim();
+  if (custom) {
+    if (![...$('serverSelect').options].some((o) => o.value === custom)) {
+      const opt = document.createElement('option');
+      opt.value = custom;
+      opt.textContent = custom;
+      $('serverSelect').appendChild(opt);
+    }
+    $('serverSelect').value = custom;
+    $('customServerInput').value = '';
+  }
+  switchParkServer($('serverSelect').value);
+};
+
+$('connectRelayBtn').onclick = () => {
+  const url = $('relayUrlInput').value.trim();
+  if (!url) return;
+  if (wsSocket) wsSocket.close();
+  $('relayStatus').textContent = 'กำลังเชื่อม Relay...';
+  try {
+    wsSocket = new WebSocket(url);
+    wsSocket.onopen = () => {
+      $('relayStatus').textContent = 'โหมด: เชื่อมต่อ WebSocket Relay แล้ว';
+      if (session) sendPacket({ type: 'join', name: session.name, x: localRig?.root.position.x || 0, z: localRig?.root.position.z || 0, rotY: 0, moving: false });
+    };
+    wsSocket.onmessage = (ev) => {
+      try { handleIncomingPacket(JSON.parse(ev.data)); } catch {}
+    };
+    wsSocket.onclose = () => {
+      $('relayStatus').textContent = 'โหมด: แท็บ/เครื่องเดียวกัน';
+    };
+  } catch {
+    $('relayStatus').textContent = 'เชื่อมไม่สำเร็จ';
+  }
 };
 
 let parkStarted = false, parkScene = null, localRig = null, walkPhase = 0;
@@ -377,7 +442,6 @@ const keys = {};
 window.addEventListener('keydown', (e) => (keys[e.key.toLowerCase()] = true));
 window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
 
-// ตัวละครบล็อกสัดส่วนคล้าย Roblox (หัวเหลี่ยม, ลำตัว, แขนซ้าย-ขวา, ขาซ้าย-ขวา)
 function createRobloxStyleRig(shirtHex, skinHex = 0xfbbf24, pantsHex = 0x1d4ed8) {
   const root = new THREE.Group();
   const matSkin = new THREE.MeshStandardMaterial({ color: skinHex });
@@ -386,19 +450,14 @@ function createRobloxStyleRig(shirtHex, skinHex = 0xfbbf24, pantsHex = 0x1d4ed8)
 
   const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.75, 0.32), matPants);
   leftLeg.position.set(-0.18, 0.375, 0);
-
   const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.75, 0.32), matPants);
   rightLeg.position.set(0.18, 0.375, 0);
-
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.8, 0.38), matShirt);
   torso.position.set(0, 1.15, 0);
-
   const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.75, 0.3), matSkin);
   leftArm.position.set(-0.52, 1.17, 0);
-
   const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.75, 0.3), matSkin);
   rightArm.position.set(0.52, 1.17, 0);
-
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.56), matSkin);
   head.position.set(0, 1.85, 0);
 
@@ -415,31 +474,40 @@ function animateRigWalk(rig, phase, moving) {
 }
 
 function updateOnlineCount() {
-  const activeCount = (session ? 1 : 0) + remotePlayers.size;
-  if ($('onlineCount')) $('onlineCount').textContent = `ผู้เล่นออนไลน์: ${activeCount}`;
+  const count = (session ? 1 : 0) + remotePlayers.size;
+  if ($('onlineCount')) $('onlineCount').textContent = `ผู้เล่นใน ${currentServer}: ${count}`;
 }
 
-function ensureRemotePlayer(peerId, name) {
+function ensureRemotePlayer(peerId, name, serverName) {
   if (!parkScene) return null;
   let item = remotePlayers.get(peerId);
   if (!item) {
     const rig = createRobloxStyleRig(0xf43f5e, 0xfde68a, 0x334155);
     parkScene.add(rig.root);
-    item = { rig, name: name || 'ผู้เล่น', lastSeen: Date.now(), phase: 0 };
+    item = { rig, name: name || 'ผู้เล่น', server: serverName, lastSeen: Date.now(), phase: 0 };
     remotePlayers.set(peerId, item);
     updateOnlineCount();
   }
   item.lastSeen = Date.now();
+  item.server = serverName;
   if (name) item.name = name;
   return item;
 }
 
-netChannel.onmessage = (e) => {
-  const msg = e.data;
+function handleIncomingPacket(msg) {
   if (!msg || msg.from === clientId || !session) return;
+  if (msg.server && msg.server !== currentServer) {
+    if (remotePlayers.has(msg.from)) {
+      const old = remotePlayers.get(msg.from);
+      if (parkScene) parkScene.remove(old.rig.root);
+      remotePlayers.delete(msg.from);
+      updateOnlineCount();
+    }
+    return;
+  }
 
   if (msg.type === 'join' || msg.type === 'move') {
-    const p = ensureRemotePlayer(msg.from, msg.name);
+    const p = ensureRemotePlayer(msg.from, msg.name, msg.server || currentServer);
     if (p) {
       p.rig.root.position.set(msg.x ?? 0, 0, msg.z ?? 0);
       p.rig.root.rotation.y = msg.rotY ?? 0;
@@ -452,9 +520,11 @@ netChannel.onmessage = (e) => {
     remotePlayers.delete(msg.from);
     updateOnlineCount();
   } else if (msg.type === 'chat') {
-    appendChatMessage(msg.user, msg.text);
+    appendChatMessage(msg.server || currentServer, msg.user, msg.text);
   }
-};
+}
+
+channel.onmessage = (e) => handleIncomingPacket(e.data);
 
 function initPark3D() {
   renderChat();
@@ -526,7 +596,7 @@ function initPark3D() {
 
       if (session && now - lastSync > 60) {
         lastSync = now;
-        broadcastNet({
+        sendPacket({
           type: 'move',
           name: session.name,
           x: localRig.root.position.x,
@@ -537,7 +607,6 @@ function initPark3D() {
       }
     }
 
-    // ลบผู้เล่นที่หายไปเกิน 6 วินาที
     for (const [id, p] of remotePlayers.entries()) {
       if (Date.now() - p.lastSeen > 6000) {
         scene.remove(p.rig.root);
@@ -552,7 +621,7 @@ function initPark3D() {
 }
 
 window.addEventListener('beforeunload', () => {
-  if (session) broadcastNet({ type: 'leave' });
+  if (session) sendPacket({ type: 'leave' });
 });
 
 initChess();
@@ -560,4 +629,3 @@ initCheckers();
 const saved = JSON.parse(localStorage.getItem(KEY_SESSION) || 'null');
 if (saved && saved.name) enterHub(saved.name, false);
 else showAuth();
-        
